@@ -59,6 +59,7 @@ dir.create("Output/PUFPASModel/Vef/MERRA")
 
 # Output/Plots
 dir.create("Output/Plots")
+dir.create("Output/Plots/CDF")
 dir.create("Output/Plots/Concentrations")
 dir.create("Output/Plots/Concentrations/Activities")
 dir.create("Output/Plots/Concentrations/day_of_year")

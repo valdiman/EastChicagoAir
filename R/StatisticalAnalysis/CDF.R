@@ -98,7 +98,7 @@ dataset %>%
 
 # CDF analysis ------------------------------------------------------------
 # Select PCB
-PCB <- "PCB15"
+PCB <- "PCB31"
 
 # PCB <- "PCB15"
 # PCB <- "PCB18.30"
@@ -192,6 +192,10 @@ plot.cdf.idle <- ggplot(
 
 plot.cdf.idle
 
+# save plot
+ggsave("Output/Plots/CDF/Idle_PCB31.png", plot = plot.cdf.idle, width = 10,
+       height = 5, dpi = 500)
+
 # PRELIMINARY FINDINGS: CDF WIND ANALYSIS DURING IDLE ----------------------
 # PCB8, PCB15, PCB18.30, PCB20.28, and PCB31
 #
@@ -226,7 +230,6 @@ plot.cdf.idle
 # These findings are descriptive and exploratory, not causal evidence.
 
 # CDF analysis: Idle vs Dredging during Operation --------------------------
-
 cdf_operation <- dataset %>%
   filter(
     CDFStatus == "Operation",
@@ -280,7 +283,6 @@ cdf_operation %>%
 
 # PCB concentrations during CDF Operation ---------------------------------
 # Compare Idle and Dredging under CDF-aligned and other winds.
-
 plot.cdf.operation <- ggplot(
   cdf_operation,
   aes(x = activity, y = concentration, fill = CDFWind)) +
@@ -289,13 +291,10 @@ plot.cdf.operation <- ggplot(
     width = 0.65,
     outlier.shape = NA,
     alpha = 0.65) +
-  geom_point(
-    aes(color = CDFWind),
-    position = position_jitterdodge(
-      jitter.width = 0.10,
-      dodge.width = 0.8),
-    alpha = 0.40,
-    size = 1.5) +
+  geom_point(aes(color = CDFWind),
+             position = position_jitterdodge(jitter.width = 0.10,
+                                             dodge.width = 0.8),
+             alpha = 0.40, size = 1.5) +
   facet_wrap(~ location, nrow = 1) +
   scale_y_log10() +
   scale_fill_manual(
@@ -320,9 +319,12 @@ plot.cdf.operation <- ggplot(
 
 plot.cdf.operation
 
+# save plot
+ggsave("Output/Plots/CDF/Operaction_PCB31.png", plot = plot.cdf.operation,
+       width = 10, height = 5, dpi = 500)
+
 # PCB concentrations during CDF Operation --------------------------------
 # Summary by location, activity, and CDF wind direction.
-
 cdf_operation %>%
   group_by(
     location,
