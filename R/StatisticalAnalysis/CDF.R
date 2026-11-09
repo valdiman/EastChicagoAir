@@ -1,741 +1,380 @@
+
+
 # Library
 {
   library(dplyr)
   library(ggplot2)
   library(tidyr)
-  library(plotly)      # Interactive / 3D plots
-  library(ggeffects)   # Model predictions
-  library(purrr)       # Functional programming / model iteration
-  library(broom)       # Tidy model outputs
-  library(openair)     # Pollution roses / wind analyses
+  library(geosphere)
 }
 
 # Read data ---------------------------------------------------------------
 dataset <- read.csv("Data/FinalDataset/DatasetV03.csv")
 
+# CDF wind-direction bearings ---------------------------------------------
+# Monitoring locations
+south <- c(-87.487138, 41.647095)
+hs    <- c(-87.487700, 41.641241)
 
-# CDF source-wind indicator -----------------------------------------------
+# CDF boundary coordinates
+CDF_SW <- c(-87.487990, 41.648207)
+CDF_SE <- c(-87.481823, 41.648165)
+CDF_NW <- c(-87.487620, 41.656211)
+CDF_NE <- c(-87.481812, 41.654470)
+
+# Calculate bearings (0-360 degrees)
+cdf_bearings <- data.frame(
+  Corner = c("SW", "SE", "NW", "NE"),
+  South = c(
+    bearing(south, CDF_SW),
+    bearing(south, CDF_SE),
+    bearing(south, CDF_NW),
+    bearing(south, CDF_NE)
+  ) %% 360,
+  HS = c(
+    bearing(hs, CDF_SW),
+    bearing(hs, CDF_SE),
+    bearing(hs, CDF_NW),
+    bearing(hs, CDF_NE)
+  ) %% 360
+)
+
+cdf_bearings
+
+# CDF SOURCE-WIND INDICATORS ----------------------------------------------
+# South: Winds from 330.11°–360° and 0°–74.97° are classified as "Yes".
+# HS: Winds from 358.21°–360° and 0°–32.48° are classified as "Yes".
+# All other wind directions are classified as "No".
+# Missing wind directions remain NA.
 
 dataset <- dataset %>%
   mutate(
-    CDFWind = case_when(
+    CDFWind_South = case_when(
       is.na(wind_direction) ~ NA_character_,
-      
-      wind_direction >= 335 |
-        wind_direction <= 25 ~ "CDF",
-      
-      TRUE ~ "Other"
-    ),
-    
-    CDFWind = factor(
-      CDFWind,
-      levels = c("Other", "CDF")
-    )
+      wind_direction >= 330.11 | wind_direction <= 74.97 ~ "Yes",
+      TRUE ~ "No"),
+    CDFWind_HS = case_when(
+      is.na(wind_direction) ~ NA_character_,
+      wind_direction >= 358.21 | wind_direction <= 32.48 ~ "Yes",
+      TRUE ~ "No"),
+    CDFWind_South = factor(
+      CDFWind_South,
+      levels = c("No", "Yes")),
+    CDFWind_HS = factor(
+      CDFWind_HS,
+      levels = c("No", "Yes"))
   )
 
-# PCB concentrations during Idle -----------------------------------------
-
-cdf_idle <- dataset %>%
-  filter(activity == "Idle") %>%
-  select(
-    date,
-    CDFWind,
-    wind_direction,
-    wind_speed,
-    air_temp,
-    
-    matches(
-      "^PCB(8|15|18\\.30|20\\.28|31)_(South|HS)$"
-    )
-  ) %>%
-  pivot_longer(
-    cols = matches(
-      "^PCB(8|15|18\\.30|20\\.28|31)_(South|HS)$"
-    ),
-    names_to = c("PCB", "location"),
-    names_pattern = "^(PCB(?:8|15|18\\.30|20\\.28|31))_(South|HS)$",
-    values_to = "concentration"
-  ) %>%
-  mutate(
-    PCB = factor(
-      PCB,
-      levels = c(
-        "PCB8",
-        "PCB15",
-        "PCB18.30",
-        "PCB20.28",
-        "PCB31"
-      )
-    ),
-    
-    location = factor(
-      location,
-      levels = c("South", "HS")
-    ),
-    
-    air_temp_C = air_temp - 273.15
-  ) %>%
-  filter(
-    !is.na(concentration),
-    concentration > 0,
-    !is.na(CDFWind)
-  )
-
-cdf_idle %>%
-  count(
-    PCB,
-    location,
-    CDFWind
-  ) %>%
-  print(n = Inf)
-
-plot.cdf.idle <- ggplot(
-  cdf_idle,
-  aes(
-    x = CDFWind,
-    y = concentration,
-    fill = CDFWind
-  )
-) +
-  geom_boxplot(
-    width = 0.55,
-    outlier.shape = NA,
-    alpha = 0.65
-  ) +
-  geom_jitter(
-    aes(color = CDFWind),
-    width = 0.12,
-    alpha = 0.35,
-    size = 1.2
-  ) +
-  facet_grid(
-    PCB ~ location,
-    scales = "free_y"
-  ) +
-  scale_y_log10() +
-  scale_fill_manual(
-    values = c(
-      "Other" = "#4E79A7",
-      "CDF" = "#E15759"
-    )
-  ) +
-  scale_color_manual(
-    values = c(
-      "Other" = "#4E79A7",
-      "CDF" = "#E15759"
-    )
-  ) +
-  labs(
-    x = "Wind direction relative to CDF",
-    y = "PCB concentration (pg/m³)",
-    title = "PCB concentrations during Idle",
-    subtitle = "CDF winds: 335°–25°",
-    fill = "Wind classification",
-    color = "Wind classification"
-  ) +
-  theme_bw(base_size = 13) +
-  theme(
-    legend.position = "bottom"
-  )
-
-plot.cdf.idle
-
-# CDF wind comparison during Idle -----------------------------------------
-
-cdf_idle_summary <- cdf_idle %>%
-  group_by(
-    PCB,
-    location,
-    CDFWind
-  ) %>%
-  summarise(
-    n = n(),
-    mean = mean(concentration, na.rm = TRUE),
-    median = median(concentration, na.rm = TRUE),
-    Q1 = quantile(concentration, 0.25, na.rm = TRUE),
-    Q3 = quantile(concentration, 0.75, na.rm = TRUE),
-    SD = sd(concentration, na.rm = TRUE),
-    min = min(concentration, na.rm = TRUE),
-    max = max(concentration, na.rm = TRUE),
-    .groups = "drop"
-  )
-
-cdf_idle_summary %>%
-  print(n = Inf)
-
-# Meteorological comparison during Idle
-# Restricted to PCB sampling days
-
-cdf_idle_met <- cdf_idle %>%
-  filter(PCB == "PCB8") %>%
-  group_by(
-    location,
-    CDFWind
-  ) %>%
-  summarise(
-    n = n(),
-    
-    mean_temp_C = mean(
-      air_temp_C,
-      na.rm = TRUE
-    ),
-    
-    median_temp_C = median(
-      air_temp_C,
-      na.rm = TRUE
-    ),
-    
-    mean_wind_speed = mean(
-      wind_speed,
-      na.rm = TRUE
-    ),
-    
-    median_wind_speed = median(
-      wind_speed,
-      na.rm = TRUE
-    ),
-    
-    .groups = "drop"
-  )
-
-cdf_idle_met
-
-# CDF wind analysis: All activities ---------------------------------------
-
-cdf_all <- dataset %>%
-  select(
-    date,
-    activity,
-    CDFWind,
-    wind_direction,
-    wind_speed,
-    air_temp,
-
-    matches(
-      "^PCB(8|15|18\\.30|20\\.28|31)_(South|HS)$"
-    )
-  ) %>%
-  pivot_longer(
-    cols = matches(
-      "^PCB(8|15|18\\.30|20\\.28|31)_(South|HS)$"
-    ),
-    names_to = c("PCB", "location"),
-    names_pattern = "^(PCB(?:8|15|18\\.30|20\\.28|31))_(South|HS)$",
-    values_to = "concentration"
-  ) %>%
-  mutate(
-    PCB = factor(
-      PCB,
-      levels = c(
-        "PCB8",
-        "PCB15",
-        "PCB18.30",
-        "PCB20.28",
-        "PCB31"
-      )
-    ),
-
-    location = factor(
-      location,
-      levels = c("South", "HS")
-    ),
-
-    activity = factor(
-      activity,
-      levels = c(
-        "Idle",
-        "Construction",
-        "Dredging"
-      )
-    ),
-
-    CDFWind = factor(
-      CDFWind,
-      levels = c("Other", "CDF")
-    ),
-
-    air_temp_C = air_temp - 273.15
-  ) %>%
-  filter(
-    !is.na(concentration),
-    concentration > 0,
-    !is.na(CDFWind)
-  )
-
-
-# CDF wind analysis: All activities ---------------------------------------
-
-cdf_all <- dataset %>%
-  select(
-    date,
-    activity,
-    CDFWind,
-    wind_direction,
-    wind_speed,
-    air_temp,
-    
-    matches(
-      "^PCB(8|15|18\\.30|20\\.28|31)_(South|HS)$"
-    )
-  ) %>%
-  pivot_longer(
-    cols = matches(
-      "^PCB(8|15|18\\.30|20\\.28|31)_(South|HS)$"
-    ),
-    names_to = c("PCB", "location"),
-    names_pattern = "^(PCB(?:8|15|18\\.30|20\\.28|31))_(South|HS)$",
-    values_to = "concentration"
-  ) %>%
-  mutate(
-    PCB = factor(
-      PCB,
-      levels = c(
-        "PCB8",
-        "PCB15",
-        "PCB18.30",
-        "PCB20.28",
-        "PCB31"
-      )
-    ),
-    
-    location = factor(
-      location,
-      levels = c("South", "HS")
-    ),
-    
-    activity = factor(
-      activity,
-      levels = c(
-        "Idle",
-        "Construction",
-        "Dredging"
-      )
-    ),
-    
-    CDFWind = factor(
-      CDFWind,
-      levels = c("Other", "CDF")
-    ),
-    
-    air_temp_C = air_temp - 273.15
-  ) %>%
-  filter(
-    !is.na(concentration),
-    concentration > 0,
-    !is.na(CDFWind)
-  )
-
-cdf_all %>%
-  count(
-    PCB,
-    location,
-    activity,
-    CDFWind
-  ) %>%
-  print(n = Inf)
-
-# PCB concentrations by activity and CDF wind -----------------------------
-
-plot.cdf.activity <- ggplot(
-  cdf_all,
-  aes(
-    x = activity,
-    y = concentration,
-    fill = CDFWind
-  )
-) +
-  geom_boxplot(
-    position = position_dodge(width = 0.8),
-    width = 0.65,
-    outlier.shape = NA,
-    alpha = 0.65
-  ) +
-  geom_point(
-    aes(color = CDFWind),
-    position = position_jitterdodge(
-      jitter.width = 0.10,
-      dodge.width = 0.8
-    ),
-    alpha = 0.35,
-    size = 1.2
-  ) +
-  facet_grid(
-    PCB ~ location,
-    scales = "free_y"
-  ) +
-  scale_y_log10() +
-  scale_fill_manual(
-    values = c(
-      "Other" = "#4E79A7",
-      "CDF" = "#E15759"
-    )
-  ) +
-  scale_color_manual(
-    values = c(
-      "Other" = "#4E79A7",
-      "CDF" = "#E15759"
-    )
-  ) +
-  labs(
-    x = "Activity",
-    y = "PCB concentration (pg/m³)",
-    fill = "Wind direction",
-    color = "Wind direction",
-    title = "PCB concentrations by activity and CDF wind",
-    subtitle = "CDF-aligned winds: 335°–25°"
-  ) +
-  theme_bw(base_size = 13) +
-  theme(
-    legend.position = "bottom"
-  )
-
-plot.cdf.activity
-
-
-# Check activity periods -----------------------------------------------
-
-dataset %>%
-  mutate(
-    date = as.Date(date, format = "%m/%d/%Y")
-  ) %>%
-  group_by(activity) %>%
-  summarise(
-    first_date = min(date, na.rm = TRUE),
-    last_date = max(date, na.rm = TRUE),
-    n = n(),
-    .groups = "drop"
-  )
-
-# First dredging date --------------------------------------------------
-
-dredging_start <- dataset %>%
-  mutate(
-    date = as.Date(date, format = "%m/%d/%Y")
-  ) %>%
-  filter(activity == "Dredging") %>%
-  summarise(first_date = min(date, na.rm = TRUE)) %>%
-  pull(first_date)
-
-dredging_start
-
-# CDF stages -----------------------------------------------------------
+# CDF Status --------------------------------------------------------------
+# Pre-Construction: Before original CDF construction.
+# CDFConstruction: Original CDF construction period.
+# Pre-Operation: CDF completed, before sediment disposal.
+# Operation: Contaminated sediment present in the CDF.
+# Operation+CDFWallConstruction: CDF operation during wall construction.
 
 dataset <- dataset %>%
   mutate(
     date = as.Date(date, format = "%m/%d/%Y"),
-    
-    CDFStage = case_when(
-      date < as.Date("2003-07-01") ~
-        "PreCDF",
-      
-      date <= as.Date("2011-09-30") ~
-        "CDFConstruction",
-      
-      date < dredging_start ~
-        "CompletedCDF",
-      
-      date >= dredging_start ~
-        "SedimentPresent",
-      
-      TRUE ~ NA_character_
-    ),
-    
-    CDFStage = factor(
-      CDFStage,
+    CDFStatus = case_when(
+      is.na(date) ~ NA_character_,
+      date < as.Date("2003-07-01") ~ "Pre-Construction",
+      date <= as.Date("2011-09-30") ~ "CDFConstruction",
+      date < as.Date("2012-09-19") ~ "Pre-Operation",
+      between(date, as.Date("2021-07-01"),
+              as.Date("2024-06-17")) & activity == "Construction" ~
+        "Operation+CDFWallConstruction", TRUE ~ "Operation"),
+    CDFStatus = factor(
+      CDFStatus,
       levels = c(
-        "PreCDF",
+        "Pre-Construction",
         "CDFConstruction",
-        "CompletedCDF",
-        "SedimentPresent"
-      )
-    )
-  )
+        "Pre-Operation",
+        "Operation",
+        "Operation+CDFWallConstruction")))
 
+# Check classification -----------------------------------------------------
 dataset %>%
-  count(CDFStage, activity)
+  count(CDFStatus, activity)
 
-# Add CDF stage to Idle PCB dataset
-
-cdf_idle_stage <- cdf_idle %>%
-  mutate(
-    date = as.Date(date, format = "%m/%d/%Y")
-  ) %>%
-  left_join(
-    dataset %>%
-      select(date, CDFStage) %>%
-      distinct(),
-    by = "date"
-  )
-
-cdf_idle_stage %>%
-  count(CDFStage)
-
-cdf_idle_stage %>%
-  filter(PCB == "PCB8") %>%
-  count(
-    location,
-    CDFStage,
-    CDFWind
-  ) %>%
-  print(n = Inf)
-
-# CDF stages during Idle --------------------------------------------------
-
-plot.cdf.stages <- ggplot(
-  cdf_idle_stage,
-  aes(
-    x = CDFStage,
-    y = concentration,
-    color = CDFWind
-  )
-) +
-  geom_point(
-    position = position_jitterdodge(
-      jitter.width = 0.12,
-      dodge.width = 0.7
-    ),
-    alpha = 0.50,
-    size = 1.5
-  ) +
-  facet_grid(
-    PCB ~ location,
-    scales = "free_y"
-  ) +
-  scale_y_log10() +
-  scale_color_manual(
-    values = c(
-      "Other" = "#4E79A7",
-      "CDF" = "#E15759"
-    )
-  ) +
-  labs(
-    x = "CDF development stage",
-    y = "PCB concentration (pg/m³)",
-    color = "Wind direction",
-    title = "PCB concentrations during Idle across CDF development stages",
-    subtitle = "CDF-aligned winds: 335°–25°"
-  ) +
-  theme_bw(base_size = 13) +
-  theme(
-    legend.position = "bottom",
-    axis.text.x = element_text(
-      angle = 35,
-      hjust = 1
-    )
-  )
-
-plot.cdf.stages
-
-# Select PCB --------------------------------------------------------------
-
-PCB <- "PCB8"
+# CDF analysis ------------------------------------------------------------
+# Select PCB
+PCB <- "PCB15"
 
 # PCB <- "PCB15"
 # PCB <- "PCB18.30"
 # PCB <- "PCB20.28"
 # PCB <- "PCB31"
 
-# CDF stages during Idle --------------------------------------------------
+# CDF analysis during Idle ------------------------------------------------
+cdf_idle <- dataset %>%
+  filter(activity == "Idle") %>%
+  select(
+    date,
+    activity,
+    CDFStatus,
+    CDFWind_South,
+    CDFWind_HS,
+    all_of(c(
+      paste0(PCB, "_South"),
+      paste0(PCB, "_HS")))
+  ) %>%
+  pivot_longer(
+    cols = all_of(c(
+      paste0(PCB, "_South"),
+      paste0(PCB, "_HS"))),
+    names_to = "location",
+    values_to = "concentration"
+  ) %>%
+  mutate(
+    location = if_else(
+      endsWith(location, "_South"),
+      "South",
+      "HS"),
+    CDFWind = case_when(
+      location == "South" ~ as.character(CDFWind_South),
+      location == "HS" ~ as.character(CDFWind_HS)),
+    location = factor(
+      location,
+      levels = c("South", "HS")),
+    CDFWind = factor(
+      CDFWind,
+      levels = c("No", "Yes"))
+  ) %>%
+  filter(
+    !is.na(concentration),
+    concentration > 0,
+    !is.na(CDFWind),
+    !is.na(CDFStatus)
+  )
 
-plot.cdf.stages.PCB <- cdf_idle_stage %>%
-  filter(PCB == .env$PCB) %>%
-  ggplot(
-    aes(
-      x = CDFStage,
-      y = concentration,
-      fill = CDFWind
-    )
-  ) +
+# Check sample sizes -------------------------------------------------------
+cdf_idle %>%
+  count(
+    location,
+    CDFStatus,
+    CDFWind
+  ) %>%
+  print(n = Inf)
+
+# PCB concentrations during Idle by CDF status ----------------------------
+plot.cdf.idle <- ggplot(
+  cdf_idle,
+  aes(x = CDFStatus, y = concentration, fill = CDFWind)) +
   geom_boxplot(
     position = position_dodge(width = 0.8),
     width = 0.65,
     outlier.shape = NA,
-    alpha = 0.65
-  ) +
+    alpha = 0.65) +
   geom_point(
     aes(color = CDFWind),
     position = position_jitterdodge(
       jitter.width = 0.10,
-      dodge.width = 0.8
-    ),
-    alpha = 0.45,
-    size = 1.5
-  ) +
-  facet_wrap(
-    ~ location,
-    nrow = 1
-  ) +
+      dodge.width = 0.8),
+    alpha = 0.40,
+    size = 1.5) +
+  facet_wrap(~ location, nrow = 1) +
+  scale_y_log10() +
+  labs(
+    x = "CDF status",
+    y = paste0(PCB, " concentration (pg/m³)"),
+    fill = "CDF wind",
+    color = "CDF wind",
+    title = paste0(PCB, " concentrations during Idle across CDF stages"),
+    subtitle = paste0(
+      "CDF-aligned winds: South (330.11°–74.97°); ",
+      "HS (358.21°–32.48°)")) +
+  theme_bw(base_size = 13) +
+  theme(
+    legend.position = "bottom",
+    axis.text.x = element_text(
+      angle = 30,
+      hjust = 1))
+
+plot.cdf.idle
+
+# PRELIMINARY FINDINGS: CDF WIND ANALYSIS DURING IDLE ----------------------
+# PCB8, PCB15, PCB18.30, PCB20.28, and PCB31
+#
+# CDF-aligned wind sectors:
+# South: 330.11°-360° and 0°-74.97°.
+# HS: 358.21°-360° and 0°-32.48°.
+#
+# 1. At South, all five PCB groups show higher median concentrations
+#    under CDF-aligned winds during Operation (CDF/No ratios: 2.17-2.68).
+#
+# 2. At HS, directional associations during Idle are generally weaker,
+#    with PCB18.30 showing the largest difference (ratio = 1.46).
+#
+# 3. Higher concentrations under CDF-aligned winds are also observed
+#    during earlier CDF stages, indicating that the directional
+#    association was not exclusive to the period after sediment disposal.
+#
+# 4. Pre-Construction and Pre-Operation have relatively few observations
+#    under CDF-aligned winds, limiting interpretation of these stages.
+#
+# 5. During Operation, Idle represents periods without recorded active
+#    dredging or construction, although contaminated sediment was
+#    already present in the CDF.
+#
+# 6. The stronger directional association at South is consistent with
+#    a potential contribution from sources located in the CDF direction.
+#
+# 7. However, CDF-aligned winds do not establish that emissions
+#    originated from the CDF. Other upwind sources, meteorological
+#    conditions, and temporal changes may contribute.
+#
+# These findings are descriptive and exploratory, not causal evidence.
+
+# CDF analysis: Idle vs Dredging during Operation --------------------------
+
+cdf_operation <- dataset %>%
+  filter(
+    CDFStatus == "Operation",
+    activity %in% c("Idle", "Dredging")
+  ) %>%
+  select(
+    date,
+    activity,
+    CDFStatus,
+    CDFWind_South,
+    CDFWind_HS,
+    all_of(c(
+      paste0(PCB, "_South"),
+      paste0(PCB, "_HS")))
+  ) %>%
+  pivot_longer(
+    cols = all_of(c(
+      paste0(PCB, "_South"),
+      paste0(PCB, "_HS")
+    )),
+    names_to = "location",
+    values_to = "concentration"
+  ) %>%
+  mutate(
+    location = if_else(
+      endsWith(location, "_South"),
+      "South",
+      "HS"),
+    CDFWind = case_when(
+      location == "South" ~ as.character(CDFWind_South),
+      location == "HS" ~ as.character(CDFWind_HS)),
+    location = factor(
+      location,
+      levels = c("South", "HS")),
+    CDFWind = factor(
+      CDFWind,
+      levels = c("No", "Yes")),
+    activity = factor(
+      activity,
+      levels = c("Idle", "Dredging"))
+  ) %>%
+  filter(
+    !is.na(concentration),
+    concentration > 0,
+    !is.na(CDFWind))
+
+# Check sample sizes
+cdf_operation %>%
+  count(location, activity, CDFWind) %>%
+  print(n = Inf)
+
+# PCB concentrations during CDF Operation ---------------------------------
+# Compare Idle and Dredging under CDF-aligned and other winds.
+
+plot.cdf.operation <- ggplot(
+  cdf_operation,
+  aes(x = activity, y = concentration, fill = CDFWind)) +
+  geom_boxplot(
+    position = position_dodge(width = 0.8),
+    width = 0.65,
+    outlier.shape = NA,
+    alpha = 0.65) +
+  geom_point(
+    aes(color = CDFWind),
+    position = position_jitterdodge(
+      jitter.width = 0.10,
+      dodge.width = 0.8),
+    alpha = 0.40,
+    size = 1.5) +
+  facet_wrap(~ location, nrow = 1) +
   scale_y_log10() +
   scale_fill_manual(
     values = c(
-      "Other" = "#4E79A7",
-      "CDF" = "#E15759"
-    )
-  ) +
+      "No" = "#E15759",
+      "Yes" = "#4ECDC4")) +
   scale_color_manual(
     values = c(
-      "Other" = "#4E79A7",
-      "CDF" = "#E15759"
-    )
-  ) +
+      "No" = "#E15759",
+      "Yes" = "#4ECDC4")) +
   labs(
-    x = "CDF development stage",
+    x = "Activity",
     y = paste0(PCB, " concentration (pg/m³)"),
-    fill = "Wind direction",
-    color = "Wind direction",
-    title = paste0(
-      PCB,
-      " concentrations during Idle across CDF stages"
-    ),
-    subtitle = "CDF-aligned winds: 335°–25°"
-  ) +
+    fill = "CDF wind",
+    color = "CDF wind",
+    title = paste0(PCB, " concentrations during CDF Operation"),
+    subtitle = paste0(
+      "CDF-aligned winds: South (330.11°–74.97°); ",
+      "HS (358.21°–32.48°)")) +
   theme_bw(base_size = 13) +
-  theme(
-    legend.position = "bottom",
-    axis.text.x = element_text(
-      angle = 30,
-      hjust = 1
-    )
-  )
+  theme(legend.position = "bottom")
 
-plot.cdf.stages.PCB
+plot.cdf.operation
 
-cdf_idle_stage %>%
-  filter(PCB == "PCB8") %>%
+# PCB concentrations during CDF Operation --------------------------------
+# Summary by location, activity, and CDF wind direction.
+
+cdf_operation %>%
   group_by(
     location,
-    CDFStage,
+    activity,
     CDFWind
   ) %>%
   summarise(
     n = n(),
-    median = median(concentration, na.rm = TRUE),
-    Q1 = quantile(concentration, 0.25, na.rm = TRUE),
-    Q3 = quantile(concentration, 0.75, na.rm = TRUE),
+    median = median(concentration),
+    Q1 = quantile(concentration, 0.25),
+    Q3 = quantile(concentration, 0.75),
+    mean = mean(concentration),
     .groups = "drop"
   ) %>%
-  pivot_wider(
-    names_from = CDFWind,
-    values_from = c(n, median, Q1, Q3)
-  ) %>%
-  mutate(
-    median_ratio = median_CDF / median_Other
-  )
+  print(n = Inf)
 
-# South / HS concentration ratio during Idle -------------------------------
+# PRELIMINARY FINDINGS: CDF OPERATION (IDLE VS DREDGING) -------------------
+# PCB8, PCB15, PCB18.30, PCB20.28, and PCB31
+#
+# CDF-aligned wind sectors:
+# South: 330.11°-360° and 0°-74.97°.
+# HS: 358.21°-360° and 0°-32.48°.
+#
+# 1. At South, all five PCB groups show higher median concentrations
+#    under CDF-aligned winds during Idle (CDF/No ratios: 2.17-2.68).
+#
+# 2. During Dredging, South also shows higher median concentrations
+#    under CDF-aligned winds (ratios: 1.58-2.42).
+#
+# 3. At HS, CDF-wind associations during Idle are generally weak,
+#    except for PCB18.30 (ratio = 1.46).
+#
+# 4. During Dredging, all five PCB groups at HS show higher median
+#    concentrations under CDF-aligned winds (ratios: 1.73-2.41).
+#
+# 5. At South, median concentrations during Idle under CDF-aligned
+#    winds approach or slightly exceed those observed during
+#    Dredging under other wind directions for several PCB groups.
+#
+# 6. The revised geographical wind sectors preserve the main
+#    directional associations observed in the initial analysis.
+#
+# 7. These patterns suggest potential contributions from sources
+#    located in the CDF direction, particularly at South, but do
+#    not establish that the CDF is the source of measured PCBs.
+#
+# 8. Other upwind sources, meteorological conditions, temporal
+#    changes, and dredging/disposal activities may contribute.
+#
+# These findings are descriptive and exploratory, not causal evidence.
 
-PCB <- "PCB8"
 
-cdf_ratio_dat <- dataset %>%
-  filter(activity == "Idle") %>%
-  transmute(
-    date,
-    CDFStage,
-    CDFWind,
 
-    South = .data[[paste0(PCB, "_South")]],
-    HS = .data[[paste0(PCB, "_HS")]]
-  ) %>%
-  filter(
-    !is.na(South),
-    !is.na(HS),
-    South > 0,
-    HS > 0,
-    !is.na(CDFStage),
-    !is.na(CDFWind)
-  ) %>%
-  mutate(
-    concentration_ratio = South / HS
-  )
 
-# South / HS concentration ratio during Idle -------------------------------
 
-PCB <- "PCB8"
-
-cdf_ratio_dat <- dataset %>%
-  filter(activity == "Idle") %>%
-  transmute(
-    date,
-    CDFStage,
-    CDFWind,
-    
-    South = .data[[paste0(PCB, "_South")]],
-    HS = .data[[paste0(PCB, "_HS")]]
-  ) %>%
-  filter(
-    !is.na(South),
-    !is.na(HS),
-    South > 0,
-    HS > 0,
-    !is.na(CDFStage),
-    !is.na(CDFWind)
-  ) %>%
-  mutate(
-    concentration_ratio = South / HS
-  )
-
-plot.cdf.ratio <- ggplot(
-  cdf_ratio_dat,
-  aes(
-    x = CDFStage,
-    y = concentration_ratio,
-    fill = CDFWind
-  )
-) +
-  geom_boxplot(
-    position = position_dodge(width = 0.8),
-    width = 0.65,
-    outlier.shape = NA,
-    alpha = 0.65
-  ) +
-  geom_point(
-    aes(color = CDFWind),
-    position = position_jitterdodge(
-      jitter.width = 0.10,
-      dodge.width = 0.8
-    ),
-    alpha = 0.40,
-    size = 1.5
-  ) +
-  geom_hline(
-    yintercept = 1,
-    linetype = "dashed"
-  ) +
-  scale_y_log10() +
-  labs(
-    x = "CDF development stage",
-    y = paste0(PCB, " South / HS concentration ratio"),
-    fill = "Wind direction",
-    color = "Wind direction",
-    title = paste0(
-      PCB,
-      ": South/HS concentration ratio during Idle"
-    ),
-    subtitle = "CDF-aligned winds: 335°–25°"
-  ) +
-  theme_bw(base_size = 13) +
-  theme(
-    legend.position = "bottom",
-    axis.text.x = element_text(
-      angle = 30,
-      hjust = 1
-    )
-  )
-
-plot.cdf.ratio
-
-cdf_ratio_summary <- cdf_ratio_dat %>%
-  group_by(
-    CDFStage,
-    CDFWind
-  ) %>%
-  summarise(
-    n = n(),
-    median_ratio = median(concentration_ratio),
-    Q1 = quantile(concentration_ratio, 0.25),
-    Q3 = quantile(concentration_ratio, 0.75),
-    mean_ratio = mean(concentration_ratio),
-    .groups = "drop"
-  )
-
-cdf_ratio_summary
