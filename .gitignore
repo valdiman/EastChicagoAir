@@ -1,4 +1,4 @@
-# Allow only R scripts and related files
+# Allow R scripts and related files
 !*.R
 !*.r
 !*.Rmd
@@ -9,25 +9,48 @@
 .Rhistory
 .RData
 .Ruserdata
+.positai
+
+# API credentials and environment variables
+.Renviron
+.cdsapirc
+.env
+
+# Output directories
 Output/
+
+# ERA5 downloaded and processed data
+Data/ERA5/
 
 # macOS-specific files
 .DS_Store
 
-# Ignore all other file types
+# Windows-specific files
+Thumbs.db
+desktop.ini
+
+# Data files
 *.csv
-*.log
-*.tmp
-*.png
-*.pdf
 *.xlsx
+*.xls
 *.sav
 *.rds
+*.nc
+*.nc4
+*.grib
+*.grib2
+*.zip
+
+# Temporary and log files
+*.log
+*.tmp
+
+# Figures and documents
+*.png
+*.pdf
 *.html
+
+# Other file types
 *.xml
 *.json
-*.xlsx
 *.txt
-
-
-.positai
