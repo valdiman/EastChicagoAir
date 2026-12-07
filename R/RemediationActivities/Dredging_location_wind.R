@@ -518,17 +518,35 @@ dredge_wind_daily %>%
 
 # Create final dredging wind dataset --------------------------------------
 final_data <- dredge_wind_daily %>%
+  mutate(
+    dredging_source_bearing_South = if_else(
+      activity == "Dredging",
+      dredging_source_bearing_South,
+      NA_real_
+    ),
+    
+    dredging_source_bearing_HS = if_else(
+      activity == "Dredging",
+      dredging_source_bearing_HS,
+      NA_real_
+    )
+  ) %>%
   select(
     date,
     n_gps,
     location_quality,
+    
+    # South
+    dredging_source_bearing_South,
     dredging_wind_alignment_South_deg,
     DredgingSourceWind_South,
+    
+    # HS
+    dredging_source_bearing_HS,
     dredging_wind_alignment_HS_deg,
     DredgingSourceWind_HS
   )
 
-# Save ---------------------------------------------------------------------
-write.csv(final_data,"Data/RemediationActivities/dredge_wind_daily.csv",
+# Save -------------------------------------------------------------------
+write.csv(final_data, "Data/RemediationActivities/dredge_wind_daily.csv",
           row.names = FALSE)
-

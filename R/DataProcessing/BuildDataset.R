@@ -344,10 +344,13 @@ final_data <- final_data %>%
         date,
         n_gps,
         location_quality,
+        dredging_source_bearing_South,
+        dredging_source_bearing_HS,
         dredging_wind_alignment_South_deg,
         dredging_wind_alignment_HS_deg
       ),
-    by = "date")
+    by = "date"
+  )
 
 # DREDGING SOURCE-WIND CLASSIFICATION -------------------------------------
 # DredgingSourceWind variables answer:
@@ -496,5 +499,5 @@ final_data <- final_data %>%
       ordered = TRUE))
 
 # EXPORT ------------------------------------------------------------------
-write.csv(final_data, "Data/FinalDataset/DatasetV04.csv",
+write.csv(final_data, "Data/FinalDataset/DatasetV05.csv",
           row.names = FALSE)
