@@ -217,25 +217,621 @@ print(ggplot(era5_daily, aes(inverse_ventilation_mean_sm2)) +
   geom_histogram(bins = 50) + scale_x_log10() +
   labs(x = "Mean inverse ventilation (s/m2)", y = "Frequency") + theme_bw())
 
-# Export -----------------------------------------------------------------
-# Keep the hourly data for future sensitivity and source-alignment analyses.
-# RDS preserves timestamps, time zones and factor levels.
-saveRDS(era5_hourly_full, file.path(era5_dir, "ERA5_IHSC_hourly_2001_2024.rds"))
-write.csv(era5_daily, file.path(era5_dir, "ERA5_IHSC_daily_2001_2024.csv"), row.names = FALSE)
+# Correlation between daily atmospheric dispersion indicators -------------
+# Spearman rank correlations are used because several atmospheric
+# dispersion indicators have strongly skewed distributions.
+# This analysis evaluates potential redundancy among meteorological,
+# ventilation, turbulence, and atmospheric stability variables before
+# selecting predictors for the atmospheric PCB concentration models.
 
-# Optional master dataset integration ------------------------------------
-# Disabled by default; preserves DatasetV03.csv unchanged.
-merge_master <- FALSE
-if (merge_master) {
-  final_data <- read.csv("Data/FinalDataset/DatasetV03.csv")
-  raw_date <- final_data$date
-  final_data$date <- as.Date(raw_date, format = "%Y-%m-%d")
-  missing <- is.na(final_data$date)
-  final_data$date[missing] <- as.Date(raw_date[missing], format = "%m/%d/%Y")
-  stopifnot(!anyNA(final_data$date), !anyDuplicated(final_data$date),
-            nrow(final_data) == 8387L, setequal(final_data$date, era5_daily$date),
-            length(intersect(setdiff(names(final_data), "date"), names(era5_daily))) == 0L)
-  final_data <- left_join(final_data, era5_daily, by = "date")
-  stopifnot(nrow(final_data) == 8387L, all(final_data$complete_day))
-  write.csv(final_data, "Data/FinalDataset/DatasetV04.csv", row.names = FALSE)
+era5_daily_cor <- era5_daily %>%
+  select(
+    era5_air_temp_K,
+    era5_wind_speed_ms,
+    blh_mean_m,
+    blh_min_m,
+    blh_max_m,
+    friction_velocity_mean_ms,
+    sensible_heat_flux_mean_Wm2,
+    ventilation_mean_m2s,
+    ventilation_median_m2s,
+    ventilation_min_m2s,
+    ventilation_max_m2s,
+    inverse_ventilation_mean_sm2,
+    inverse_ventilation_median_sm2,
+    inverse_ventilation_max_sm2,
+    unstable_fraction,
+    neutral_fraction,
+    stable_fraction
+  ) %>%
+  cor(
+    method = "spearman",
+    use = "pairwise.complete.obs"
+  ) %>%
+  round(3)
+
+# Inspect correlation matrix
+print(era5_daily_cor)
+
+# Visualize daily atmospheric dispersion correlations ---------------------
+era5_daily_cor %>%
+  as.data.frame() %>%
+  rownames_to_column("variable_1") %>%
+  pivot_longer(
+    cols = -variable_1,
+    names_to = "variable_2",
+    values_to = "correlation"
+  ) %>%
+  ggplot(aes(
+    x = variable_1,
+    y = variable_2,
+    fill = correlation
+  )) +
+  geom_tile(color = "white") +
+  geom_text(
+    aes(label = sprintf("%.2f", correlation)),
+    size = 2.5
+  ) +
+  scale_fill_gradient2(
+    low = "blue",
+    mid = "white",
+    high = "red",
+    midpoint = 0,
+    limits = c(-1, 1),
+    name = "Spearman\ncorrelation"
+  ) +
+  coord_equal() +
+  labs(x = NULL, y = NULL) +
+  theme_bw() +
+  theme(
+    axis.text.x = element_text(angle = 45, hjust = 1),
+    panel.grid = element_blank()
+  )
+
+# 6. Evaluation of extreme atmospheric dispersion conditions --------------
+# 6.1. Comparison of mean and median inverse ventilation ------------------
+# The mean inverse ventilation coefficient is sensitive to individual
+# hours characterized by extremely poor atmospheric ventilation.
+# The median inverse ventilation coefficient represents more typical
+# daily atmospheric accumulation conditions.
+# Comparing these indicators allows us to evaluate the influence of
+# extreme hourly conditions on daily accumulation estimates.
+
+ggplot(
+  era5_daily,
+  aes(
+    x = inverse_ventilation_median_sm2,
+    y = inverse_ventilation_mean_sm2
+  )
+) +
+  geom_point(alpha = 0.3, size = 1) +
+  geom_abline(
+    intercept = 0,
+    slope = 1,
+    linetype = "dashed",
+    color = "red"
+  ) +
+  scale_x_log10() +
+  scale_y_log10() +
+  coord_equal() +
+  labs(
+    x = expression("Median inverse ventilation (" * s/m^2 * ")"),
+    y = expression("Mean inverse ventilation (" * s/m^2 * ")")
+  ) +
+  theme_bw()
+
+# 6.2. Influence of extreme hourly ventilation conditions ----------------
+# The mean-to-median ratio evaluates the relative difference between
+# average and typical daily atmospheric accumulation conditions.
+# The maximum hourly contribution quantifies the fraction of the
+# daily sum of inverse ventilation attributable to the single hour
+# with the poorest atmospheric ventilation.
+# These variables are diagnostic indicators rather than additional
+# atmospheric dispersion predictors.
+
+era5_extreme_daily <- era5_daily %>%
+  mutate(
+    
+    # Ratio between daily mean and median inverse ventilation
+    ivc_mean_median_ratio =
+      inverse_ventilation_mean_sm2 /
+      inverse_ventilation_median_sm2,
+    
+    # Contribution of the maximum hourly inverse ventilation
+    ivc_max_hour_fraction =
+      inverse_ventilation_max_sm2 /
+      (inverse_ventilation_mean_sm2 * n_inverse_ventilation),
+    
+    # Express contribution as a percentage
+    ivc_max_hour_percent = ivc_max_hour_fraction * 100
+  )
+
+era5_extreme_daily %>%
+  select(
+    ivc_mean_median_ratio,
+    ivc_max_hour_fraction,
+    ivc_max_hour_percent
+  ) %>%
+  summary()
+
+# 6.3. Frequency of extreme hourly contributions -------------------------
+# Quantify the number and percentage of days for which a single hour
+# contributes a substantial fraction of the daily inverse ventilation.
+# Thresholds are exploratory and are not used to exclude observations.
+
+ivc_extreme_frequency <- map_dfr(
+  c(10, 20, 25, 50, 75, 90),
+  function(threshold) {
+    
+    tibble(
+      threshold_percent = threshold,
+      
+      n_days = sum(
+        era5_extreme_daily$ivc_max_hour_percent >= threshold,
+        na.rm = TRUE
+      ),
+      
+      percentage_days = 100 * mean(
+        era5_extreme_daily$ivc_max_hour_percent >= threshold,
+        na.rm = TRUE
+      )
+    )
+  }
+)
+
+print(ivc_extreme_frequency)
+
+# 6.4. Identify extreme atmospheric accumulation days ---------------------
+# Identify days when a single hour accounts for at least 90%
+# of the daily sum of inverse ventilation.
+# This threshold is used for diagnostic purposes only.
+# No observations are excluded from the analysis.
+
+era5_extreme_days <- era5_extreme_daily %>%
+  filter(ivc_max_hour_percent >= 90) %>%
+  arrange(desc(ivc_max_hour_percent)) %>%
+  select(
+    date,
+    n_hours,
+    ivc_mean_median_ratio,
+    ivc_max_hour_percent,
+    inverse_ventilation_mean_sm2,
+    inverse_ventilation_median_sm2,
+    inverse_ventilation_max_sm2,
+    ventilation_min_m2s,
+    blh_min_m,
+    era5_wind_speed_ms,
+    stable_fraction,
+    unstable_fraction
+  )
+
+print(era5_extreme_days, n = Inf, width = Inf)
+
+# 6.5. Meteorological conditions during extreme accumulation hours -------
+# Extract the hour with the maximum inverse ventilation coefficient
+# for each of the previously identified extreme accumulation days.
+# Evaluate whether extreme accumulation potential is associated with
+# low wind speed, shallow boundary layer height, weak mechanical
+# turbulence, atmospheric stability, or a combination of these factors.
+
+era5_extreme_hours <- era5_hourly_full %>%
+  filter(date %in% era5_extreme_days$date) %>%
+  group_by(date) %>%
+  slice_max(
+    order_by = inverse_ventilation_sm2,
+    n = 1,
+    with_ties = FALSE
+  ) %>%
+  ungroup() %>%
+  select(
+    date,
+    datetime_local,
+    wind_speed,
+    wind_direction,
+    blh,
+    zust,
+    air_temp_C,
+    sensible_heat_flux,
+    solar_radiation,
+    stability_zL,
+    atmospheric_stability,
+    ventilation_coefficient_m2s,
+    inverse_ventilation_sm2
+  ) %>%
+  arrange(desc(inverse_ventilation_sm2))
+
+print(era5_extreme_hours, n = Inf, width = Inf)
+
+# 6.6. Sensitivity of daily mean inverse ventilation ----------------------
+# Evaluate the influence of the single most extreme hourly inverse
+# ventilation value on the daily mean.
+# The maximum hourly value is excluded for diagnostic purposes only.
+# The original hourly and daily datasets remain unchanged.
+
+era5_ivc_sensitivity <- era5_extreme_daily %>%
+  mutate(
+    
+    # Daily mean excluding the maximum hourly value
+    ivc_mean_without_max_sm2 = if_else(
+      n_inverse_ventilation > 1,
+      (
+        inverse_ventilation_mean_sm2 * n_inverse_ventilation -
+          inverse_ventilation_max_sm2
+      ) / (n_inverse_ventilation - 1),
+      NA_real_
+    ),
+    
+    # Percentage reduction in daily mean inverse ventilation
+    ivc_mean_reduction_percent = 100 * (
+      inverse_ventilation_mean_sm2 -
+        ivc_mean_without_max_sm2
+    ) / inverse_ventilation_mean_sm2,
+    
+    # Ratio between adjusted mean and original median
+    ivc_adjusted_mean_median_ratio =
+      ivc_mean_without_max_sm2 /
+      inverse_ventilation_median_sm2
+  )
+
+# Inspect sensitivity analysis results
+era5_ivc_sensitivity %>%
+  select(
+    inverse_ventilation_mean_sm2,
+    inverse_ventilation_median_sm2,
+    ivc_mean_without_max_sm2,
+    ivc_mean_reduction_percent,
+    ivc_adjusted_mean_median_ratio
+  ) %>%
+  summary()
+
+# 6.7. Distribution of alternative inverse ventilation indicators --------
+# Compare the original daily mean, daily mean excluding the maximum
+# hourly value, and daily median inverse ventilation coefficients.
+# A logarithmic x-axis is used because inverse ventilation coefficients
+# exhibit strongly right-skewed distributions.
+# The adjusted mean is included for sensitivity analysis only.
+
+era5_ivc_sensitivity %>%
+  select(
+    inverse_ventilation_mean_sm2,
+    ivc_mean_without_max_sm2,
+    inverse_ventilation_median_sm2
+  ) %>%
+  pivot_longer(
+    cols = everything(),
+    names_to = "indicator",
+    values_to = "inverse_ventilation"
+  ) %>%
+  mutate(
+    indicator = factor(
+      indicator,
+      levels = c(
+        "inverse_ventilation_mean_sm2",
+        "ivc_mean_without_max_sm2",
+        "inverse_ventilation_median_sm2"
+      ),
+      labels = c(
+        "Daily mean",
+        "Daily mean excluding maximum",
+        "Daily median"
+      )
+    )
+  ) %>%
+  ggplot(aes(
+    x = inverse_ventilation,
+    color = indicator
+  )) +
+  geom_density(linewidth = 1) +
+  scale_x_log10() +
+  labs(
+    x = expression("Inverse ventilation coefficient (" * s/m^2 * ")"),
+    y = "Density",
+    color = NULL
+  ) +
+  theme_bw() +
+  theme(
+    legend.position = "bottom"
+  )
+
+# 7. Comparison of ERA5 and local IHSC meteorological data -----------------
+# 7.1. Import IHSC master dataset ----------------------------------------
+dataset <- read.csv("Data/FinalDataset/DatasetV05.csv")
+
+# Convert character dates to Date format
+dataset$date <- as.Date(
+  dataset$date,
+  format = "%Y-%m-%d"
+)
+
+# Inspect available variables
+names(dataset)
+
+# Inspect dataset dimensions
+dim(dataset)
+
+# Verify temporal coverage
+range(dataset$date)
+
+# Check missing dates
+sum(is.na(dataset$date))
+
+# 7.2. Identify comparable meteorological variables -----------------------
+# 7.2.1. Inspect local meteorological measurements ------------------------
+dataset %>%
+  select(
+    air_temp,
+    wind_speed,
+    wind_direction,
+    air_pressure
+  ) %>%
+  summary()
+
+# Check missing local meteorological observations
+dataset %>%
+  select(
+    air_temp,
+    wind_speed,
+    wind_direction,
+    air_pressure
+  ) %>%
+  is.na() %>%
+  colSums()
+
+# Check duplicated dates
+sum(duplicated(dataset$date))
+
+# Verify agreement between IHSC and ERA5 dates
+identical(dataset$date, era5_daily$date)
+
+# 7.2.2. Prepare paired local and ERA5 meteorological data ----------------
+# Compare daily meteorological observations using matching calendar dates.
+# The original IHSC and ERA5 datasets remain unchanged.
+# Air temperature is expressed in Kelvin.
+# Wind speed is assumed to be expressed in m/s, pending confirmation
+# of the original local meteorological data units.
+
+era5_meteo_comparison <- dataset %>%
+  select(
+    date,
+    air_temp,
+    wind_speed
+  ) %>%
+  rename(
+    local_air_temp_K = air_temp,
+    local_wind_speed_ms = wind_speed
+  ) %>%
+  inner_join(
+    era5_daily %>%
+      select(
+        date,
+        era5_air_temp_K,
+        era5_wind_speed_ms
+      ),
+    by = "date"
+  ) %>%
+  mutate(
+    
+    # Temperature difference (K)
+    temperature_difference_K =
+      era5_air_temp_K - local_air_temp_K,
+    
+    # Wind speed difference (m/s)
+    wind_speed_difference_ms =
+      era5_wind_speed_ms - local_wind_speed_ms
+  )
+
+# Verify paired meteorological data ---------------------------------------
+
+str(era5_meteo_comparison)
+
+summary(era5_meteo_comparison)
+
+colSums(is.na(era5_meteo_comparison))
+
+# 7.3. Statistical agreement between ERA5 and local meteorology ------------
+# 7.3.1. Calculate meteorological performance statistics ------------------
+# Pearson correlation: linear association.
+# Spearman correlation: rank-based association.
+# Mean bias: systematic difference between ERA5 and local measurements.
+# MAE: mean absolute error.
+# RMSE: root mean square error, sensitive to large differences.
+# R2: squared Pearson correlation, representing linear association.
+# Positive bias indicates higher ERA5 values relative to local data.
+
+calculate_meteo_stats <- function(local, era5, variable, units) {
+  
+  valid <- is.finite(local) & is.finite(era5)
+  
+  local <- local[valid]
+  era5  <- era5[valid]
+  
+  difference <- era5 - local
+  
+  tibble(
+    variable = variable,
+    units = units,
+    n_days = length(local),
+    mean_local = mean(local),
+    mean_era5 = mean(era5),
+    mean_bias = mean(difference),
+    median_bias = median(difference),
+    MAE = mean(abs(difference)),
+    RMSE = sqrt(mean(difference^2)),
+    pearson_r = cor(local, era5, method = "pearson"),
+    spearman_rho = cor(local, era5, method = "spearman"),
+    R2 = cor(local, era5, method = "pearson")^2
+  )
 }
+
+# Calculate performance statistics for temperature and wind speed ---------
+era5_meteo_stats <- bind_rows(
+  
+  calculate_meteo_stats(
+    local = era5_meteo_comparison$local_air_temp_K,
+    era5 = era5_meteo_comparison$era5_air_temp_K,
+    variable = "Air temperature",
+    units = "K"
+  ),
+  
+  calculate_meteo_stats(
+    local = era5_meteo_comparison$local_wind_speed_ms,
+    era5 = era5_meteo_comparison$era5_wind_speed_ms,
+    variable = "Wind speed",
+    units = "m/s"
+  )
+)
+
+# Inspect performance statistics
+print(era5_meteo_stats, width = Inf)
+
+# 7.3.2. Visual comparison of ERA5 and local meteorological data ----------
+# Air temperature comparison ---------------------------------------------
+# The red dashed line represents perfect agreement (1:1).
+# The blue line represents the fitted linear regression.
+
+ggplot(
+  era5_meteo_comparison,
+  aes(
+    x = local_air_temp_K,
+    y = era5_air_temp_K
+  )
+) +
+  geom_point(alpha = 0.2, size = 1) +
+  geom_abline(
+    intercept = 0,
+    slope = 1,
+    linetype = "dashed",
+    color = "red"
+  ) +
+  geom_smooth(
+    method = "lm",
+    se = FALSE,
+    color = "blue"
+  ) +
+  coord_equal() +
+  labs(
+    x = "Local air temperature (K)",
+    y = "ERA5 air temperature (K)"
+  ) +
+  theme_bw()
+
+# Wind speed comparison --------------------------------------------------
+
+ggplot(
+  era5_meteo_comparison,
+  aes(
+    x = local_wind_speed_ms,
+    y = era5_wind_speed_ms
+  )
+) +
+  geom_point(alpha = 0.2, size = 1) +
+  geom_abline(
+    intercept = 0,
+    slope = 1,
+    linetype = "dashed",
+    color = "red"
+  ) +
+  geom_smooth(
+    method = "lm",
+    se = FALSE,
+    color = "blue"
+  ) +
+  coord_equal() +
+  labs(
+    x = "Local wind speed (m/s)",
+    y = "ERA5 wind speed (m/s)"
+  ) +
+  theme_bw()
+
+# 8. Selection of atmospheric dispersion indicators -----------------------
+# Median inverse ventilation represents typical daily atmospheric
+# accumulation potential and is robust to extreme hourly conditions.
+# Stable fraction represents the proportion of each day characterized
+# by stable atmospheric surface-layer conditions.
+# Both indicators are retained based on their physical interpretation,
+# robustness, and relatively weak correlation with each other.
+
+era5_selected <- era5_daily %>%
+  select(
+    date,
+    inverse_ventilation_median_sm2,
+    stable_fraction
+  )
+
+# Inspect selected atmospheric dispersion indicators
+str(era5_selected)
+
+summary(era5_selected)
+
+colSums(is.na(era5_selected))
+
+# 9. Integration of ERA5 atmospheric dispersion indicators ----------------
+# Integrate the two selected atmospheric dispersion indicators into
+# the IHSC master dataset:
+# inverse_ventilation_median_sm2:
+#   Typical daily atmospheric accumulation potential (s/m2).
+# stable_fraction:
+#   Fraction of daily hours characterized by stable atmospheric conditions.
+# Preserve all original observations and variables in the master dataset.
+# 9.1. Verify temporal compatibility --------------------------------------
+
+stopifnot(
+  !anyDuplicated(dataset$date),
+  !anyDuplicated(era5_selected$date),
+  identical(dataset$date, era5_selected$date),
+  !anyNA(era5_selected),
+  !any(names(era5_selected)[-1] %in% names(dataset))
+)
+
+# Merge selected ERA5 atmospheric dispersion indicators -------------------
+dataset_v05 <- dataset %>%
+  left_join(
+    era5_selected,
+    by = "date"
+  )
+
+# 9.2. Verify merged dataset ----------------------------------------------
+# Inspect dataset dimensions
+dim(dataset_v05)
+
+# Inspect variable names
+names(dataset_v05)
+
+# Verify temporal coverage
+range(dataset_v05$date)
+
+# Check for duplicated dates
+sum(duplicated(dataset_v05$date))
+
+# Inspect newly incorporated variables
+dataset_v05 %>%
+  select(
+    inverse_ventilation_median_sm2,
+    stable_fraction
+  ) %>%
+  summary()
+
+# Check missing values in the new variables
+dataset_v05 %>%
+  select(
+    inverse_ventilation_median_sm2,
+    stable_fraction
+  ) %>%
+  is.na() %>%
+  colSums()
+
+# Verify that all original variables and observations are preserved
+stopifnot(
+  nrow(dataset_v05) == nrow(dataset),
+  ncol(dataset_v05) == ncol(dataset) + 2,
+  identical(dataset_v05$date, dataset$date),
+  identical(dataset_v05[, names(dataset)], dataset),
+  !anyNA(dataset_v05$inverse_ventilation_median_sm2),
+  !anyNA(dataset_v05$stable_fraction),
+  all(dataset_v05$inverse_ventilation_median_sm2 > 0),
+  all(between(dataset_v05$stable_fraction, 0, 1))
+)
+
+# 9.3. Export updated IHSC master dataset ---------------------------------
+write.csv(dataset_v05, "Data/FinalDataset/DatasetV06.csv",
+          row.names = FALSE)
